@@ -52,6 +52,7 @@ function AuthCallbackContent() {
         } else if (nextFromQuery && pending) {
           next = withResumeAiRender(nextFromQuery);
         }
+        next = sanitizeAppPath(next) || "/";
 
         const {
           data: { session },
@@ -67,7 +68,7 @@ function AuthCallbackContent() {
         const fallback = pending?.return_path
           ? `/login?redirect=${encodeURIComponent(withResumeAiRender(pending.return_path))}`
           : "/login";
-        finish(fallback);
+        finish(sanitizeAppPath(fallback) ? fallback : "/login");
       }
     };
 
