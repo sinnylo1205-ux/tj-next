@@ -1,5 +1,6 @@
 import { serve } from "https://deno.land/std@0.177.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.49.1";
+import { cardPaymentAcceptedPatch } from "./payment-patch.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -217,15 +218,11 @@ serve(async (req) => {
     const previousStatus = order.order_status;
     const previousPaymentStep = order.payment_step;
 
-    // 更新訂單狀態
+    // 更新訂單狀態。逾時取消會先把 is_hide 設為 true；款項已入帳時必須清掉，
+    // 否則後台與會員列表都濾掉這筆已付款訂單。
     const { error: updateError } = await supabase
       .from("orders")
-      .update({
-        payment_step: "verified",
-        order_status: "processing",
-        payment_method: "credit_card",
-        admin_verified_at: new Date().toISOString(),
-      })
+      .update(cardPaymentAcceptedPatch(new Date().toISOString()))
       .eq("id", order.id);
 
     if (updateError) {

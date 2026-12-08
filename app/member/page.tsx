@@ -3,6 +3,7 @@
 import { Suspense, useState, useEffect, useCallback, useRef } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useAuth } from "@/contexts/AuthContext";
+import { VISIBLE_ORDER_OR_FILTER } from "@/lib/order-list-visibility";
 import { supabase } from "@/lib/supabase";
 import { useToast } from "@/hooks/use-toast";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -111,7 +112,7 @@ function MemberPageContent() {
       .from("orders")
       .select("*")
       .eq("user_id", user.id)
-      .eq("is_hide", false)
+      .or(VISIBLE_ORDER_OR_FILTER)
       .order("created_at", { ascending: false });
     if (error) {
       toast({ title: "載入訂單失敗", description: error.message, variant: "destructive" });
