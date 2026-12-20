@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useCallback, useMemo, useEffect } from "react";
+import { useState, useCallback, useMemo, useEffect, useRef } from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
@@ -21,6 +21,7 @@ import { cn } from "@/lib/utils";
 import { useToast } from "@/hooks/use-toast";
 import { supabase } from "@/lib/supabase";
 import { getTaiwanPublicHolidaysInCalendarMonth } from "@/lib/taiwan-public-holidays";
+import { obsoleteHrScheduleIds } from "@/lib/hr-schedule-persist";
 import * as XLSX from "xlsx";
 import type { CellObject } from "xlsx";
 import HrExpenseClaimsCard, {
@@ -167,6 +168,8 @@ const AdminHRPanel = () => {
   const [leaveReason, setLeaveReason] = useState("");
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const saveChainRef = useRef(Promise.resolve());
+  const saveCountRef = useRef(0);
 
   // 刪除備註：key = "employeeId-date-slot", value = reason
   const [deleteNotes, setDeleteNotes] = useState<Map<string, string>>(new Map());
@@ -268,21 +271,13 @@ const AdminHRPanel = () => {
     const start = format(startOfMonth(month), "yyyy-MM-dd");
     const end = format(endOfMonth(month), "yyyy-MM-dd");
 
-    // 1. 先刪除該月所有排班
-    const { error: delErr } = await supabase.from("hr_schedule").delete().gte("scheduled_date", start).lte("scheduled_date", end);
-    if (delErr) {
-      console.error("Delete schedule error:", delErr);
-    }
-
-    if (blocksToSave.length === 0) return;
-
     const rows = blocksToSave.map((b) => ({
       employee_id: b.employeeId,
       scheduled_date: b.date,
       slot: b.slot,
     }));
 
-    // 2. 用 upsert 寫入（避免殘留 row 導致 duplicate key）
+    // 先 upsert 再刪多餘列：若先整月刪除，寫入失敗或切月重載會把客製排班當成空月並覆寫成預設班表。
     for (let i = 0; i < rows.length; i += 500) {
       const batch = rows.slice(i, i + 500);
       const { error } = await supabase
@@ -294,12 +289,54 @@ const AdminHRPanel = () => {
         return;
       }
     }
+
+    const existing: { id: number | string; employee_id: string; scheduled_date: string; slot: number | string }[] = [];
+    const pageSize = 1000;
+    for (let from = 0; ; from += pageSize) {
+      const { data, error } = await supabase
+        .from("hr_schedule")
+        .select("id, employee_id, scheduled_date, slot")
+        .gte("scheduled_date", start)
+        .lte("scheduled_date", end)
+        .order("id")
+        .range(from, from + pageSize - 1);
+      if (error) {
+        console.error("Read schedule error:", error);
+        toast({ title: "儲存排班失敗", description: error.message, variant: "destructive" });
+        return;
+      }
+      const page = data ?? [];
+      existing.push(...page);
+      if (page.length < pageSize) break;
+    }
+
+    const obsoleteIds = obsoleteHrScheduleIds(existing, rows);
+    for (let i = 0; i < obsoleteIds.length; i += 500) {
+      const batch = obsoleteIds.slice(i, i + 500);
+      const { error: delErr } = await supabase.from("hr_schedule").delete().in("id", batch);
+      if (delErr) {
+        console.error("Delete schedule error:", delErr);
+        toast({ title: "儲存排班失敗", description: delErr.message, variant: "destructive" });
+        return;
+      }
+    }
   };
 
-  const persistBlocks = useCallback(async (nextBlocks: ScheduleBlock[]) => {
+  const persistBlocks = useCallback((nextBlocks: ScheduleBlock[]) => {
+    saveCountRef.current += 1;
     setSaving(true);
-    await saveBlocksToDB(nextBlocks, currentMonth);
-    setSaving(false);
+    const run = saveChainRef.current
+      .catch(() => undefined)
+      .then(() => saveBlocksToDB(nextBlocks, currentMonth));
+    saveChainRef.current = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    void run.finally(() => {
+      saveCountRef.current -= 1;
+      if (saveCountRef.current === 0) setSaving(false);
+    });
+    return run;
   }, [currentMonth]);
 
   // Helper: update blocks + persist
@@ -312,6 +349,7 @@ const AdminHRPanel = () => {
   }, [persistBlocks]);
 
   const switchMonth = useCallback(async (dir: 1 | -1) => {
+    await saveChainRef.current;
     const next = dir === 1 ? addMonths(currentMonth, 1) : subMonths(currentMonth, 1);
     setCurrentMonth(next);
     await loadMonth(next);
@@ -760,13 +798,13 @@ const AdminHRPanel = () => {
               {saving && <span className="text-xs text-muted-foreground animate-pulse">儲存中...</span>}
             </div>
             <div className="flex items-center gap-2">
-              <Button variant="outline" size="icon" onClick={() => switchMonth(-1)}>
+              <Button variant="outline" size="icon" onClick={() => switchMonth(-1)} disabled={saving}>
                 <ChevronLeft className="h-4 w-4" />
               </Button>
               <span className="font-semibold min-w-[120px] text-center">
                 {format(currentMonth, "yyyy年 M月", { locale: zhTW })}
               </span>
-              <Button variant="outline" size="icon" onClick={() => switchMonth(1)}>
+              <Button variant="outline" size="icon" onClick={() => switchMonth(1)} disabled={saving}>
                 <ChevronRight className="h-4 w-4" />
               </Button>
               <Button onClick={openExportDialog} className="ml-4">
